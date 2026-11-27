@@ -1,0 +1,12 @@
+{
+  "name": "gemini-catgirl",
+  "version": "0.4.0",
+  "description": "HD Gemini Catgirl desktop companion plugin for Google Antigravity",
+  "license": "MIT",
+  "private": false,
+  "scripts": {
+    "install:plugin": "node tools/install-plugin.cjs --install",
+    "uninstall:plugin": "node tools/install-plugin.cjs --uninstall",
+    "status": "node tools/install-plugin.cjs --status"
+  }
+}

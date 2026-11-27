@@ -5,7 +5,7 @@
   const D = W && W.document;
   if (!W || !D) return;
 
-  const VERSION = '0.2.0';
+  const VERSION = '0.2.3';
   const HOST_CLASS = 'ag-music-aurora-host';
   const CANVAS_CLASS = 'ag-music-aurora-canvas';
   const TYPING_BAR_CLASS = 'ag-music-typing-bar';
@@ -594,6 +594,7 @@
       if (active) {
         const rect = hostEl.getBoundingClientRect();
         if (rect.width > 10 && rect.height > 10) {
+          if (hostEl.style.clipPath) hostEl.style.clipPath = '';
           const dpr = Math.min(1.5, Math.max(1, W.devicePixelRatio || 1));
           renderer.draw(rect.width, rect.height, dpr, state);
         }
@@ -626,10 +627,44 @@
     state.rafId = W.requestAnimationFrame(tick);
   }
 
+  function rgb01ToHex(c) {
+    const h = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0');
+    return `#${h(c[0])}${h(c[1])}${h(c[2])}`;
+  }
+
+  let lastTrackStartAt = 0;
+  let lastNonEmptyTitle = '';
+  let lastMediaKeyAt = 0;
+
+  function onGlobalMediaKey(ev) {
+    if (ev.key === 'MediaTrackNext' || ev.key === 'MediaTrackPrevious') {
+      lastMediaKeyAt = performance.now();
+    }
+  }
+  W.addEventListener('keydown', onGlobalMediaKey, true);
+
+  function triggerRippleAtClientX(clientX, strength = 0.72) {
+    if (state.destroyed || !Number.isFinite(clientX)) return false;
+    if (hostEl && hostEl.isConnected) {
+      const hr = hostEl.getBoundingClientRect();
+      if (hr.width > 10) {
+        const nx = Math.max(0.06, Math.min(0.94, (clientX - hr.left) / hr.width));
+        state.targetTypeX = nx;
+        state.rippleX = nx;
+        state.rippleAge = 0.0;
+      }
+    }
+    const s = Math.max(0.2, Math.min(1.0, Number(strength) || 0.72));
+    state.typeGlow = Math.min(1.0, Math.max(state.typeGlow + s * 0.55, s));
+    startLoop();
+    return true;
+  }
+
   const api = {
     version: VERSION,
     onTrack(payload) {
       if (!payload || typeof payload !== 'object') return;
+      const prevPlaying = state.playing;
       state.playing = Boolean(payload.playing);
       if (typeof payload.title === 'string') state.title = payload.title;
       if (typeof payload.artist === 'string') state.artist = payload.artist;
@@ -638,6 +673,19 @@
         state.targetC2 = hexToRgb01(payload.colors[1], state.targetC2);
         state.targetC3 = hexToRgb01(payload.colors[2], state.targetC3);
       }
+      const now = performance.now();
+      const curTitle = String(state.title || '').trim();
+      const trackChanged = Boolean(curTitle && lastNonEmptyTitle && curTitle !== lastNonEmptyTitle);
+      const elapsedSec = lastTrackStartAt > 0 ? (now - lastTrackStartAt) / 1000 : 999;
+      // Media key pressed recently, or skipped mid-song (< 90s into previous track) => manual switch
+      const manual = trackChanged && (now - lastMediaKeyAt < 5000 || elapsedSec < 90);
+      if (curTitle && curTitle !== lastNonEmptyTitle) {
+        lastNonEmptyTitle = curTitle;
+        lastTrackStartAt = now;
+      } else if (curTitle && !lastTrackStartAt) {
+        lastTrackStartAt = now;
+      }
+
       if (state.playing) {
         ensureMounted();
         startLoop();
@@ -645,6 +693,18 @@
         state.tb = state.tm = state.tt = state.te = state.tp = 0;
         startLoop();
       }
+      try {
+        W.dispatchEvent(new CustomEvent('ag-music-aurora:track', {
+          detail: {
+            playing: state.playing,
+            title: state.title,
+            artist: state.artist,
+            colors: [rgb01ToHex(state.targetC1), rgb01ToHex(state.targetC2), rgb01ToHex(state.targetC3)],
+            trackChanged,
+            manual,
+          },
+        }));
+      } catch {}
     },
     onAudio(b, m, t, e, p) {
       state.tb = Number(b) || 0;
@@ -655,6 +715,21 @@
       state.lastAudioAt = performance.now();
       if (state.playing) startLoop();
     },
+    getAudioFrame() {
+      return {
+        playing: state.playing,
+        title: state.title,
+        artist: state.artist,
+        colors: [rgb01ToHex(state.c1), rgb01ToHex(state.c2), rgb01ToHex(state.c3)],
+        b: state.b,
+        m: state.m,
+        t: state.t,
+        e: state.e,
+        p: state.p,
+        alpha: state.alpha,
+      };
+    },
+    triggerRippleAt: triggerRippleAtClientX,
     getState() {
       return {
         version: VERSION,
@@ -669,6 +744,7 @@
     },
     destroy() {
       state.destroyed = true;
+      W.removeEventListener('keydown', onGlobalMediaKey, true);
       D.removeEventListener('keydown', onKeyDown, true);
       D.removeEventListener('input', onInput, true);
       if (state.rafId) {

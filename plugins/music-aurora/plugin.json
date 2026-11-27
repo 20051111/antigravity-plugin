@@ -2,6 +2,6 @@
   "name": "music-aurora",
   "displayName": "Music Aurora",
   "description": "Soft bottom aurora dyed by QQ Music's currently playing album cover with audio-reactive breathing and typing water-ripple feedback.",
-  "version": "0.2.0",
+  "version": "0.2.3",
   "logo": "assets/logo.svg"
 }

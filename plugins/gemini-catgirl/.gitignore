@@ -1,0 +1,3 @@
+.daemon.pid
+.state.json
+node_modules/
