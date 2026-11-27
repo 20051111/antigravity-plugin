@@ -1,0 +1,13 @@
+{
+  "name": "music-aurora",
+  "version": "0.2.0",
+  "description": "QQ Music album-cover dyed soft aurora overlay & typing feedback for Antigravity",
+  "license": "MIT",
+  "private": false,
+  "scripts": {
+    "build:helper": "node tools/install-plugin.cjs --build",
+    "install:plugin": "node tools/install-plugin.cjs --install",
+    "uninstall:plugin": "node tools/install-plugin.cjs --uninstall",
+    "status": "node tools/install-plugin.cjs --status"
+  }
+}

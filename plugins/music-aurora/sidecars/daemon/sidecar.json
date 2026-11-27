@@ -1,0 +1,8 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Music Aurora Daemon",
+  "description": "Streams QQ Music cover palette & live audio energy into Antigravity's bottom aurora overlay.",
+  "has_web_ui": false
+}
