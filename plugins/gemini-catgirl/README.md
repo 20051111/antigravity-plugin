@@ -41,3 +41,11 @@ npm run status
 # 一键卸载并还原页面
 npm run uninstall:plugin
 ```
+
+## 致谢与形象来源
+
+- 角色形象参考来自 B 站 UP 主 **[ZipZipPipe](https://space.bilibili.com/4168597)**，本插件仅用于个人学习与桌面美化用途，请尊重原作者版权。
+
+## License
+
+[MIT](./LICENSE)
