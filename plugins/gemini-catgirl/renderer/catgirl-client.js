@@ -6,10 +6,10 @@
 // - Upper-body-only hitbox (legs never block composer buttons) + auto-yield on composer popups
 (function () {
   'use strict';
-  if (window.__agGeminiCatgirl && window.__agGeminiCatgirl.__v === '0.4.0') return;
+  if (window.__agGeminiCatgirl && window.__agGeminiCatgirl.__v === '0.6.1') return;
   try { window.__agGeminiCatgirl?.destroy?.(); } catch {}
 
-  const VERSION = '0.4.0';
+  const VERSION = '0.6.1';
   const SEAT_RATIO = 0.565;
   const STYLE_ID = 'ag-gemcat-style';
   const ROOT_ID = 'ag-gemcat-root';
@@ -53,11 +53,14 @@
   position: fixed;
   left: 0;
   top: 0;
-  z-index: 99980;
+  z-index: 22;
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
   contain: layout style;
+}
+#${ROOT_ID}.is-elevated {
+  z-index: 99980 !important;
 }
 #${ROOT_ID}.is-hidden { display: none !important; }
 .ag-gemcat-actor {
@@ -207,6 +210,36 @@
 .ag-gemcat-song-pill.is-visible {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+.ag-gemcat-toast {
+  position: absolute;
+  left: 50%;
+  top: -30px;
+  transform: translateX(-50%) translateY(6px) scale(0.96);
+  max-width: 240px;
+  padding: 5px 11px;
+  border-radius: 12px;
+  background: rgba(15, 19, 32, 0.90);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(196, 181, 253, 0.45);
+  color: #f1f5f9;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 6;
+  transition: opacity 260ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), 0 0 12px rgba(167, 139, 250, 0.22);
+}
+.ag-gemcat-toast.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
 }
 .ag-gemcat-actor.is-dragging .ag-gemcat-shadow,
 .ag-gemcat-actor.is-airborne .ag-gemcat-shadow {
@@ -565,11 +598,26 @@
   let musicArtist = '';
   let musicColors = ['#a78bfa', '#60a5fa', '#f472b6'];
   let musicPhase = 0;
+  let musicEnergySmooth = 0.35;
   let musicRafId = 0;
   let lastChorusNoteAt = 0;
+  let lastSoftHairAt = 0;
   let typingActive = false;
   let songPillEl = null;
   let songHoverTimer = 0;
+  let toastEl = null;
+  let toastTimer = 0;
+
+  // Keyword / paste / care / jealousy / species / hourly chime states
+  let lastKeywordFxAt = 0;
+  let lastPasteFxAt = 0;
+  let sessionActiveStartAt = performance.now();
+  let lastCareRemindAt = 0;
+  let lastChimeHourKey = '';
+  let buddyClickCount = 0;
+  let lastBuddyClickAt = 0;
+  let nextSpeciesFxAt = 0;
+  let speciesReplyTimer = 0;
 
   // Manual track switch conductor baton animation
   let conductorAnim = { active: false, start: 0, dur: 2000 };
@@ -879,23 +927,335 @@
 
   // Obsidian Prism two-way mascot bridge (non-invasive, works with or without Prism installed)
   let prismRigRef = null;
-  let lastPrismGreetAt = 0;
   let lastPrismBumpAt = 0;
+  let lastPrismWhisperAt = 0;
+  let lastPrismCheerAt = 0;
+  let lastPrismPlayAt = 0;
+  let lastPrismLiftWowAt = 0;
+  let lastPrismDragLookAt = 0;
+  let lastPrismCelebrateAt = 0;
+  let nextPrismAutoFeedAt = 0;
+  let prevStreamingActive = false;
+  let prismDozeTimer = 0;
+  let prismDozeFollowTimer = 0;
+  let prismWhisperTimer = 0;
+  let prismPlayEndTimer = 0;
+  let prismCelebrateTimer = 0;
+  let collisionRafId = 0;
+  let collisionTargetX = null;
+  let lastCollisionNudgeAt = 0;
+
+  function syncLayerHost() {
+    if (!rootEl) return;
+    const elevated = dragging || airborne;
+    rootEl.classList.toggle('is-elevated', elevated);
+  }
+
+  function getPrismMinSeparation() {
+    const { w } = getDisplaySize();
+    return clamp(Math.round(w * 0.26) + 30, 62, 92);
+  }
+
+  function stopCollisionSlide() {
+    if (collisionRafId) {
+      cancelAnimationFrame(collisionRafId);
+      collisionRafId = 0;
+    }
+    collisionTargetX = null;
+  }
+
+  function startCollisionSlide(targetX) {
+    collisionTargetX = targetX;
+    if (collisionRafId) return;
+    let lastT = performance.now();
+    const step = (now) => {
+      if (!mounted || dragging || airborne || prefs.hidden || collisionTargetX === null) {
+        stopCollisionSlide();
+        return;
+      }
+      const dt = Math.min(32, Math.max(8, now - lastT)) / 16.67;
+      lastT = now;
+      const diff = collisionTargetX - baseX;
+      if (Math.abs(diff) < 0.8) {
+        baseX = collisionTargetX;
+        rot = 0;
+        const comp = findActiveComposer();
+        const { w } = getDisplaySize();
+        if (comp) {
+          const usableW = Math.max(20, comp.rect.width - w - 16);
+          prefs.xRatio = clamp((baseX - (comp.rect.left + 8)) / usableW, 0.03, 0.92);
+          savePrefs(prefs);
+        }
+        applyTransform();
+        stopCollisionSlide();
+        return;
+      }
+      const move = diff * Math.min(0.28 * dt, 0.45);
+      baseX += move;
+      rot = clamp(move * 0.45, -3.5, 3.5);
+      applyTransform();
+      collisionRafId = requestAnimationFrame(step);
+    };
+    collisionRafId = requestAnimationFrame(step);
+  }
+
+  function resolvePrismCollision(fromLanding = false) {
+    if (!mounted || dragging || airborne || yielded || prefs.hidden || celMode !== 'sit') return false;
+    const list = findPrismMascots();
+    if (!list.length) return false;
+    const { w, h } = getDisplaySize();
+    const myCx = baseX + w * 0.5;
+    const myCy = baseY + h * 0.48;
+    const minSep = getPrismMinSeparation();
+
+    // Only collide with mascots on the same horizontal composer bar
+    const sameBar = list.filter((m) => Math.abs(m.cy - myCy) < 120);
+    if (!sameBar.length) return false;
+
+    let overlapMascot = null;
+    let maxOverlap = 0;
+    for (const m of sameBar) {
+      const ov = minSep - Math.abs(m.cx - myCx);
+      if (ov > maxOverlap) {
+        maxOverlap = ov;
+        overlapMascot = m;
+      }
+    }
+    if (!overlapMascot || maxOverlap < (fromLanding ? 2 : 5)) return false;
+
+    const comp = findActiveComposer();
+    const minX = comp ? Math.max(4, comp.rect.left + 8) : 4;
+    const maxX = comp ? Math.min(window.innerWidth - w - 4, comp.rect.right - w - 8) : window.innerWidth - w - 4;
+    const prefDir = myCx >= overlapMascot.cx ? 1 : -1;
+
+    const scoreCandidate = (candX) => {
+      const cx = candX + w * 0.5;
+      let penalty = 0;
+      for (const m of sameBar) {
+        const ov = minSep - Math.abs(m.cx - cx);
+        if (ov > 0) penalty += ov * 10;
+      }
+      return penalty + Math.abs(candX - baseX) * 0.12;
+    };
+
+    const candidates = [
+      clamp(overlapMascot.cx + prefDir * (minSep + 4) - w * 0.5, minX, maxX),
+      clamp(overlapMascot.cx - prefDir * (minSep + 4) - w * 0.5, minX, maxX),
+    ];
+    // Also probe open gaps around other mascots if multiple buddies crowd the bar
+    for (const m of sameBar) {
+      candidates.push(clamp(m.cx + (minSep + 4) - w * 0.5, minX, maxX));
+      candidates.push(clamp(m.cx - (minSep + 4) - w * 0.5, minX, maxX));
+    }
+
+    let bestX = baseX;
+    let bestScore = Infinity;
+    for (const cx of candidates) {
+      const sc = scoreCandidate(cx);
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestX = cx;
+      }
+    }
+
+    const now = performance.now();
+    if (Math.abs(bestX - baseX) >= 3) {
+      startCollisionSlide(bestX);
+      if (fromLanding || (maxOverlap > 18 && now - lastCollisionNudgeAt > 2500)) {
+        lastCollisionNudgeAt = now;
+        animateFlipTo(overlapMascot.cx < bestX + w * 0.5 ? 1 : -1, false);
+        if (fromLanding) {
+          triggerGesture('paw', 1800);
+          spawnFx('!', '#f472b6', 8, 8);
+          pokePrismMascot(overlapMascot);
+        } else {
+          notifyPrismLookAtCatgirl();
+        }
+      }
+      return true;
+    }
+
+    // Pinned against composer edge with no room to slide: gently poke buddy so it hops aside
+    if (now - lastCollisionNudgeAt > 3000) {
+      lastCollisionNudgeAt = now;
+      pokePrismMascot(overlapMascot);
+    }
+    return false;
+  }
+
+  function showToast(text, durMs = 4800) {
+    if (!toastEl || !text || prefs.hidden) return;
+    clearTimeout(toastTimer);
+    toastEl.textContent = text;
+    toastEl.classList.add('is-visible');
+    toastTimer = setTimeout(() => {
+      toastEl?.classList.remove('is-visible');
+    }, durMs);
+  }
+
+  const HOURLY_CHIME_LINES = [
+    '零点钟声响啦，新的一天开始咯 ✨',
+    '凌晨一点啦，猫猫都有点困了喵 🌙',
+    '两点还在亮屏，眼睛要抗议啦 🌙',
+    '深夜三点，全世界都睡着了，快去补觉吧 💤',
+    '凌晨四点，再不睡就要看日出啦 🌌',
+    '天边微微亮了，早起还是通宵呀 🌅',
+    '早安！新的一天从伸个大懒腰开始 🌅',
+    '早上七点，记得吃顿热乎乎的早饭 🥐',
+    '八点啦，今天也要顺顺利利哦 ☀️',
+    '九点开工！猫猫和小伙伴已就位 ✦',
+    '上午十点，灵感正在加载中… ✨',
+    '十一点啦，再坚持一会儿就能干饭咯 🍽️',
+    '中午十二点！干饭时间到 🍱',
+    '下午一点，吃饱了有点犯困，小憩一会吧 💤',
+    '下午两点，活动一下肩膀重新满血 ✦',
+    '三点几啦，来点下午茶和小甜点吧 🍩',
+    '下午四点，眨眨眼看看远处放松一下 👀',
+    '五点啦，收尾冲刺，胜利就在眼前 🚀',
+    '傍晚六点，夕阳正好，准备收工喘口气 🌇',
+    '晚上七点，晚饭吃了什么好吃的呀 🍜',
+    '八点档，属于自己的悠闲时光 🎵',
+    '晚上九点，思路还在线吗？慢慢来不着急 ✦',
+    '十点啦，夜深了记得调低屏幕亮度 🌙',
+    '十一点啦，早点洗漱钻被窝哦 🛌',
+  ];
+
+  function buildHourlyChimeText(hour) {
+    const h = ((Number(hour) % 24) + 24) % 24;
+    const hh = String(h).padStart(2, '0');
+    return `⏰ ${hh}:00 · ${HOURLY_CHIME_LINES[h]}`;
+  }
+
+  function triggerHourlyChime(forcedHour = null) {
+    if (!mounted || prefs.hidden || yielded) return;
+    const d = new Date();
+    const hour = Number.isInteger(forcedHour) ? forcedHour : d.getHours();
+    const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${hour}`;
+    if (forcedHour === null && key === lastChimeHourKey) return;
+    lastChimeHourKey = key;
+    const sym = hour === 12 ? '🍱' : hour === 18 ? '🌇' : (hour >= 22 || hour <= 4) ? '🌙' : '✦';
+    showToast(buildHourlyChimeText(hour), 5600);
+    if (celMode === 'sit' && !dragging && !airborne) {
+      triggerConductorGesture();
+      spawnFx(sym, '#fbbf24', 12, 6);
+      if (findPrismMascots().length) callPrismDemo('salute');
+    }
+  }
+
+  function checkHourlyChimeAndCare(now) {
+    if (!mounted || prefs.hidden || yielded || dragging || airborne) return;
+    const d = new Date();
+    if (d.getMinutes() === 0 && d.getSeconds() <= 15) {
+      triggerHourlyChime();
+      return;
+    }
+    // Gentle care reminder after 50 min continuous activity or late night (01:00-05:00)
+    const hour = d.getHours();
+    const isLateNight = hour >= 1 && hour <= 5;
+    const activeSpan = now - sessionActiveStartAt;
+    const careInterval = isLateNight ? 45 * 60 * 1000 : 50 * 60 * 1000;
+    if (!dozing && !isAgentStreaming() && activeSpan >= careInterval && now - lastCareRemindAt >= careInterval) {
+      lastCareRemindAt = now;
+      sessionActiveStartAt = now;
+      const msg = isLateNight ? '🌙 熬夜辛苦啦，歇 5 分钟喝杯热茶吧~' : '☕ 已经专注好久啦，起来伸个懒腰吧~';
+      showToast(msg, 5000);
+      triggerGesture('paw', 2400);
+      startSitSwingBout(2000);
+      if (findPrismMascots().length) feedNearestPrismMascot('coffee');
+    }
+  }
+
+  function handleBuddyJealousy(targetEl) {
+    if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+    const now = performance.now();
+    const rect = targetEl.getBoundingClientRect();
+    const { w } = getDisplaySize();
+    const myCx = baseX + w * 0.5;
+    const buddyCx = rect.left + rect.width * 0.5;
+    const dir = buddyCx < myCx ? 1 : -1;
+    animateFlipTo(dir, false);
+    if (now - lastBuddyClickAt > 12000) buddyClickCount = 0;
+    buddyClickCount += 1;
+    lastBuddyClickAt = now;
+    if (buddyClickCount >= 3) {
+      buddyClickCount = 0;
+      markActivity();
+      triggerGesture(Math.random() < 0.5 ? 'paw' : 'peace', 2600);
+      startSitSwingBout(2200);
+      spawnFx('✦', '#fbbf24', dir === 1 ? -12 : 12, 6);
+      spawnFx('♥', '#f472b6', dir === 1 ? -4 : 4, 12);
+      setHeadTilt(dir === 1 ? -0.09 : 0.09);
+      setTimeout(() => { if (!typingActive) setHeadTilt(0); }, 900);
+    } else {
+      setHeadTilt(dir === 1 ? -0.08 : 0.08);
+      spawnFx('?', '#c4b5fd', dir === 1 ? -10 : 10, 8);
+      setTimeout(() => { if (!typingActive) setHeadTilt(0); }, 700);
+    }
+  }
+
+  function maybeTriggerSpeciesReaction(now) {
+    if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden || isAgentStreaming()) return;
+    if (now < nextSpeciesFxAt) return;
+    const list = findPrismMascots();
+    const special = list.find((m) => {
+      const id = String(m.id || '').toLowerCase();
+      return id.startsWith('dragon') || id.startsWith('whale');
+    });
+    if (!special) {
+      nextSpeciesFxAt = now + 35000;
+      return;
+    }
+    nextSpeciesFxAt = now + 80000 + Math.random() * 55000;
+    const id = String(special.id || '').toLowerCase();
+    const { w } = getDisplaySize();
+    const dir = special.cx < baseX + w * 0.5 ? 1 : -1;
+    animateFlipTo(dir, false);
+    clearTimeout(speciesReplyTimer);
+    if (id.startsWith('dragon')) {
+      if (!callPrismDemo('dragonFlame')) return;
+      speciesReplyTimer = setTimeout(() => {
+        if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+        triggerGesture('peace', 2200);
+        spawnFx('✦', '#fb923c', dir === 1 ? -12 : 12, 8);
+      }, 450);
+    } else if (id.startsWith('whale')) {
+      if (!callPrismDemo('whaleSpout')) return;
+      speciesReplyTimer = setTimeout(() => {
+        if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+        triggerGesture('hair', 2400);
+        spawnFx('💧', '#38bdf8', dir === 1 ? -10 : 10, 6);
+      }, 420);
+    }
+  }
 
   function hookPrismDualRig() {
     try {
       const mod = globalThis.__agDualMascotRig || window.__agDualMascotRig;
-      if (!mod || typeof mod.mountDualMascotStage !== 'function') return;
-      if (!mod.__agGemcatWrapped) {
-        const origMount = mod.mountDualMascotStage;
-        mod.mountDualMascotStage = function (...args) {
-          const inst = origMount.apply(this, args);
-          if (inst) prismRigRef = inst;
-          return inst;
-        };
-        mod.__agGemcatWrapped = true;
+      if (!mod) return;
+      for (const fnName of ['mountDualMascotStage', 'createDualMascotRig']) {
+        if (typeof mod[fnName] !== 'function') continue;
+        const flag = `__agGemcatWrapped_${fnName}`;
+        if (!mod[flag]) {
+          const orig = mod[fnName];
+          mod[fnName] = function (...args) {
+            const inst = orig.apply(this, args);
+            if (inst) prismRigRef = inst;
+            return inst;
+          };
+          mod[flag] = true;
+        }
       }
     } catch {}
+  }
+
+  function callPrismDemo(kind) {
+    try {
+      if (prismRigRef && typeof prismRigRef.triggerDemo === 'function') {
+        prismRigRef.triggerDemo(kind);
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   function findPrismMascots() {
@@ -949,30 +1309,135 @@
     } catch {}
   }
 
-  function feedNearestPrismMascot(item = 'donut') {
+  function pickAutoFeedItem() {
+    const hour = new Date().getHours();
+    const isLateNight = hour >= 22 || hour < 6;
+    if (isLateNight) return Math.random() < 0.7 ? 'coffee' : 'donut';
+    return Math.random() < 0.7 ? 'donut' : 'coffee';
+  }
+
+  function feedNearestPrismMascot(item = 'auto') {
     const m = findNearestPrismMascot();
     if (!m) return false;
+    const chosen = item === 'auto' ? pickAutoFeedItem() : item;
     markActivity();
     animateFlipTo(m.dir, false);
-    triggerGesture('magic', 2200);
-    spawnFx('✦', '#fbbf24', m.dir === 1 ? -14 : 14, 10);
+    triggerGesture('magic', 2400);
+    const dx = m.dir === 1 ? -14 : 14;
+    spawnFx(chosen === 'coffee' ? '☕' : '🍩', chosen === 'coffee' ? '#f59e0b' : '#f472b6', dx, 10);
+    spawnFx('✦', '#fbbf24', m.dir === 1 ? -6 : 6, 6);
     try {
       if (prismRigRef && typeof prismRigRef.feed === 'function') {
-        prismRigRef.feed(m.id, item);
+        prismRigRef.feed(m.id, chosen);
         return true;
       }
-      // Fallback: Prism's right-click feeds a donut natively!
+      // Fallback: Prism's right-click feeds a donut natively
       m.el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: m.cx, clientY: m.cy }));
       return true;
     } catch { return false; }
   }
 
+  function triggerPrismCheer(force = false) {
+    if (!mounted || prefs.hidden || yielded) return false;
+    if (!findPrismMascots().length) return false;
+    const now = performance.now();
+    if (!force && now - lastPrismCheerAt < 45000) return false;
+    lastPrismCheerAt = now;
+    return callPrismDemo('cheer');
+  }
+
+  function schedulePrismContagiousDoze() {
+    clearTimeout(prismDozeTimer);
+    clearTimeout(prismDozeFollowTimer);
+    prismDozeTimer = setTimeout(() => {
+      if (!mounted || !dozing || prefs.hidden || yielded || isAgentStreaming()) return;
+      if (!findPrismMascots().length) return;
+      callPrismDemo('yawn');
+      prismDozeFollowTimer = setTimeout(() => {
+        if (!mounted || !dozing || prefs.hidden || yielded || isAgentStreaming()) return;
+        if (!findPrismMascots().length) return;
+        callPrismDemo('doze');
+      }, 1400);
+    }, 2500 + Math.random() * 1500);
+  }
+
+  function wakePrismFromDoze() {
+    clearTimeout(prismDozeTimer);
+    clearTimeout(prismDozeFollowTimer);
+    if (findPrismMascots().length) callPrismDemo('wake');
+  }
+
+  function maybePlayWithPrismBuddy() {
+    if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return false;
+    const now = performance.now();
+    if (now - lastPrismPlayAt < 50000) return false;
+    const m = findNearestPrismMascot();
+    if (!m) return false;
+    lastPrismPlayAt = now;
+    animateFlipTo(m.dir, false);
+    const dx = m.dir === 1 ? -14 : 14;
+    spawnFx('✦', '#fbbf24', dx, 8);
+    const isCat = String(m.id || '').toLowerCase().startsWith('cat');
+    callPrismDemo(isCat ? 'chaseDot' : 'butterfly');
+    clearTimeout(prismPlayEndTimer);
+    prismPlayEndTimer = setTimeout(() => {
+      if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+      spawnFx(Math.random() < 0.5 ? '♥' : '♫', '#f472b6', m.dir === 1 ? -10 : 10, 10);
+    }, 2800);
+    return true;
+  }
+
+  function notifyPrismLiftWatch(initial = false) {
+    if (!mounted || prefs.hidden || !prismRigRef) return;
+    const now = performance.now();
+    if (!initial && now - lastPrismDragLookAt <= 800) return;
+    lastPrismDragLookAt = now;
+    if (initial) {
+      notifyPrismLookAtCatgirl();
+      if (now - lastPrismLiftWowAt > 5000) {
+        lastPrismLiftWowAt = now;
+        callPrismDemo('wow');
+      }
+      return;
+    }
+    notifyPrismLookAtCatgirl();
+  }
+
+  function checkStreamEndCelebration() {
+    const cur = isAgentStreaming();
+    if (prevStreamingActive && !cur) {
+      prevStreamingActive = false;
+      const now = performance.now();
+      if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+      if (now - lastPrismCelebrateAt < 4000) return;
+      lastPrismCelebrateAt = now;
+      clearTimeout(prismCelebrateTimer);
+      prismCelebrateTimer = setTimeout(() => {
+        if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden || isAgentStreaming()) return;
+        markActivity();
+        triggerGesture('peace', 2600);
+        startSitSwingBout(2000);
+        spawnFx('✦', '#fbbf24', -10, 8);
+        spawnFx('♥', '#f472b6', 10, 10);
+        const m = findNearestPrismMascot();
+        if (m) {
+          animateFlipTo(m.dir, false);
+          callPrismDemo('salute');
+        }
+      }, 280);
+      return;
+    }
+    prevStreamingActive = cur;
+  }
+
   function checkPrismProximityInteraction(fromLanding = false) {
     if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+    if (resolvePrismCollision(fromLanding) && fromLanding) return;
     const m = findNearestPrismMascot();
     if (!m) return;
     const now = performance.now();
-    if (fromLanding && m.dist < 58 && now - lastPrismBumpAt > 2000) {
+    const minSep = getPrismMinSeparation();
+    if (fromLanding && m.dist < minSep + 14 && now - lastPrismBumpAt > 2000) {
       lastPrismBumpAt = now;
       animateFlipTo(m.dir, false);
       triggerGesture('paw', 2000);
@@ -980,12 +1445,19 @@
       pokePrismMascot(m);
       return;
     }
-    if (!fromLanding && m.dist < 64 && now - lastPrismGreetAt > 14000) {
-      lastPrismGreetAt = now;
+    if (!fromLanding && m.dist < minSep + 46 && now >= lastPrismWhisperAt) {
+      lastPrismWhisperAt = now + 30000 + Math.random() * 15000;
       animateFlipTo(m.dir, false);
-      triggerGesture(Math.random() < 0.5 ? 'paw' : 'peace', 2400);
-      spawnFx('♥', '#f472b6', m.dir === 1 ? -10 : 10, 10);
+      const pool = ['paw', 'peace', 'hair'];
+      triggerGesture(pool[Math.floor(Math.random() * pool.length)], 2400);
+      spawnFx(Math.random() < 0.5 ? '✦' : '♫', '#c4b5fd', m.dir === 1 ? -10 : 10, 10);
       notifyPrismLookAtCatgirl();
+      clearTimeout(prismWhisperTimer);
+      prismWhisperTimer = setTimeout(() => {
+        if (!mounted || dragging || airborne || dozing || yielded || prefs.hidden) return;
+        if (!findPrismMascots().length) return;
+        callPrismDemo(Math.random() < 0.65 ? 'chatGreet' : 'wave');
+      }, 650);
     }
   }
 
@@ -1070,6 +1542,7 @@
     spawnFx('♫', musicColors[0] || '#fbbf24', -14, 6);
     spawnFx('✦', musicColors[2] || '#f472b6', 14, 10);
     emitAuroraRipple(0.85);
+    triggerPrismCheer(true);
     if (conductorRafId) return;
     const step = (now) => {
       if (!mounted || !conductorAnim.active || celMode !== 'sit') {
@@ -1135,21 +1608,50 @@
 
         if (celMode === 'sit' && !dragging && !airborne) {
           if (dozing) markActivity();
-          // Beat-synced sitting leg swing + gentle neck-only head bob!
-          const beatAmp = clamp(0.042 + f.b * 0.095 + f.p * 0.055, 0.035, 0.165);
-          const speed = 0.045 + f.b * 0.045 + f.m * 0.032;
+          musicEnergySmooth = musicEnergySmooth * 0.92 + clamp(f.e || 0, 0, 1) * 0.08;
+          const isSoftMood = musicEnergySmooth < 0.34;
+          const isHypeMood = musicEnergySmooth > 0.54;
+          // Mood-layered sitting leg swing + gentle neck-only head bob!
+          const beatAmp = isSoftMood
+            ? clamp(0.022 + f.b * 0.045, 0.018, 0.075)
+            : isHypeMood
+              ? clamp(0.068 + f.b * 0.115 + f.p * 0.065, 0.06, 0.195)
+              : clamp(0.042 + f.b * 0.095 + f.p * 0.055, 0.035, 0.165);
+          const speed = isSoftMood
+            ? 0.032 + f.b * 0.025
+            : isHypeMood
+              ? 0.058 + f.b * 0.055 + f.m * 0.038
+              : 0.045 + f.b * 0.045 + f.m * 0.032;
           musicPhase += dt * speed;
           sitAngleL = Math.sin(musicPhase) * beatAmp;
           sitAngleR = Math.sin(musicPhase * 1.04 + Math.PI * 0.9) * (beatAmp * 1.08);
           if (!typingActive && !conductorAnim.active) {
-            headAngle = Math.sin(musicPhase * 0.5) * clamp(0.02 + f.b * 0.035 + f.p * 0.02, 0.015, 0.06);
+            const headAmp = isSoftMood
+              ? clamp(0.028 + f.m * 0.025, 0.02, 0.055)
+              : clamp(0.02 + f.b * 0.035 + f.p * 0.02, 0.015, 0.065);
+            headAngle = Math.sin(musicPhase * (isSoftMood ? 0.38 : 0.5)) * headAmp;
           }
           renderFrame();
 
+          // Soft ballad mood: occasional gentle hair-twirling immersion
+          if (isSoftMood && !conductorAnim.active && now - lastSoftHairAt > 16000) {
+            lastSoftHairAt = now;
+            if (sprites.hair && Math.random() < 0.6) {
+              triggerGesture('hair', 3200);
+              spawnFx('♪', musicColors[1] || '#c4b5fd', -10, 12);
+            }
+          }
+
           // Chorus / high-energy floating album-colored musical notes
-          if (f.e > 0.56 && f.t > 0.34 && now - lastChorusNoteAt > 4600) {
+          const noteCooldown = isHypeMood ? 3000 : 4600;
+          if ((isHypeMood || (f.e > 0.56 && f.t > 0.34)) && now - lastChorusNoteAt > noteCooldown) {
             lastChorusNoteAt = now;
-            spawnFx(Math.random() < 0.7 ? '♪' : '✦', musicColors[Math.floor(Math.random() * 3)] || '#c4b5fd', (Math.random() - 0.5) * 18, 10);
+            const syms = isHypeMood ? ['♪', '♫', '✦'] : ['♪', '✦'];
+            spawnFx(syms[Math.floor(Math.random() * syms.length)], musicColors[Math.floor(Math.random() * 3)] || '#c4b5fd', (Math.random() - 0.5) * 18, 10);
+            if (isHypeMood) {
+              spawnFx('✧', musicColors[(Math.floor(Math.random() * 3))] || '#f472b6', (Math.random() - 0.5) * 26, 6);
+            }
+            if (Math.random() < (isHypeMood ? 0.32 : 0.22)) triggerPrismCheer(false);
           }
         }
       }
@@ -1396,6 +1898,11 @@
 
   function syncPerch() {
     if (!mounted || dragging || airborne || prefs.hidden) return;
+    syncLayerHost();
+    if (collisionRafId) {
+      syncYieldState();
+      return;
+    }
     if (imgEl) imgEl.style.setProperty('--ag-gemcat-h', `${prefs.height}px`);
     const pos = computePerchPosition();
     const prevY = baseY;
@@ -1449,6 +1956,7 @@
     if (dozing) {
       dozing = false;
       actorEl?.classList.remove('is-dozing');
+      wakePrismFromDoze();
       renderFrame();
     }
   }
@@ -1474,7 +1982,9 @@
 
   function startFallPhysicsLoop() {
     if (rafId) return;
+    stopCollisionSlide();
     airborne = true;
+    syncLayerHost();
     stopSitSwing();
     actorEl?.classList.add('is-airborne');
     playCelSequence('dangle');
@@ -1657,11 +2167,14 @@
         petActive = false;
         actorEl?.classList.remove('is-pet', 'is-typing');
         stopSitSwing();
+        stopCollisionSlide();
         dragging = true;
         airborne = false;
+        syncLayerHost();
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         actorEl?.classList.add('is-dragging');
         spawnFx('！', '#fb7185', 8, 2, { bang: true });
+        notifyPrismLiftWatch(true);
         playCelSequence('dangle');
         startDragPhysicsLoop();
       }
@@ -1679,6 +2192,7 @@
       baseX = clamp(startBaseX + dx, -20, window.innerWidth - w + 20);
       offY = clamp(startOffY + dy, -260, 24);
       applyTransform();
+      notifyPrismLiftWatch(false);
     };
 
     const onPointerUp = (ev) => {
@@ -1735,6 +2249,8 @@
 
     const onDocClick = (ev) => {
       if (menuEl && menuEl.classList.contains('is-open') && !menuEl.contains(ev.target)) closeMenu();
+      const buddyEl = ev.target && ev.target.closest?.('.ag-v2-mascot-actor[data-mascot-id]');
+      if (buddyEl) handleBuddyJealousy(buddyEl);
     };
 
     const onKeyDown = (ev) => {
@@ -1744,7 +2260,23 @@
       }
     };
 
-    // Natural neck-only head tilt + auto-gaze toward typing caret (body & legs stay 100% still!)
+    const onPaste = (ev) => {
+      if (prefs.hidden || dragging || airborne || yielded) return;
+      if (!ev.target || !ev.target.closest?.(INPUT_SEL)) return;
+      const text = ev.clipboardData?.getData?.('text') || '';
+      const now = performance.now();
+      if (text.length >= 280 && now - lastPasteFxAt > 5000) {
+        lastPasteFxAt = now;
+        markActivity();
+        gazeTowardCaret(ev.target, true);
+        setHeadTilt(-0.12);
+        spawnFx('！', '#fb7185', 8, 4, { bang: true });
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(() => { typingActive = false; setHeadTilt(0); }, 1100);
+      }
+    };
+
+    // Natural neck-only head tilt + auto-gaze toward typing caret + keyword/slash resonance
     const onInput = (ev) => {
       if (prefs.hidden || dragging || airborne) return;
       if (!ev.target || !ev.target.closest?.(INPUT_SEL)) return;
@@ -1753,6 +2285,28 @@
       gazeTowardCaret(ev.target);
       const val = String(ev.target.value ?? ev.target.textContent ?? '').trimEnd();
       const lastChar = val.slice(-1);
+      const tail = val.slice(-24).toLowerCase();
+      const now = performance.now();
+      if (now - lastKeywordFxAt > 6000) {
+        if (/(?:^|\s)\/(?:plan|goal|boost|schedule|grill-me|learn|teamwork|compact|browser)\b/i.test(tail)) {
+          lastKeywordFxAt = now;
+          triggerGesture('magic', 2400);
+          spawnFx('✦', '#fbbf24', -8, 8);
+          setHeadTilt(0.05);
+        } else if (/(?:bug|报错|error|crash|崩溃|异常|挂了|failed)$/i.test(tail)) {
+          lastKeywordFxAt = now;
+          setHeadTilt(-0.125);
+          spawnFx('💧', '#38bdf8', 10, 8);
+          if (findPrismMascots().length) callPrismDemo('worry');
+        } else if (/(?:搞定|完美|谢谢|赞美|太棒了|牛逼|nice|awesome|thanks|thank you)$/i.test(tail)) {
+          lastKeywordFxAt = now;
+          triggerGesture('peace', 2500);
+          startSitSwingBout(1800);
+          spawnFx('♥', '#f472b6', -8, 8);
+          spawnFx('✦', '#fbbf24', 10, 6);
+          if (findPrismMascots().length) callPrismDemo('chatGreet');
+        }
+      }
       if (lastChar === '?' || lastChar === '？') {
         setHeadTilt(-0.115); // ~-6.5 deg curious head tilt
         spawnFx('?', '#c4b5fd', 8);
@@ -1823,11 +2377,13 @@
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('input', onInput, true);
+    document.addEventListener('paste', onPaste, true);
     window.addEventListener('ag-music-aurora:track', onAuroraTrack);
     window.addEventListener('resize', onResize);
 
     const yieldMo = new MutationObserver(() => {
       syncYieldState();
+      checkStreamEndCelebration();
       if (celMode === 'sit') transitionSitVariant(resolveSitVariant());
     });
     try {
@@ -1857,6 +2413,7 @@
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('input', onInput, true);
+      document.removeEventListener('paste', onPaste, true);
       window.removeEventListener('ag-music-aurora:track', onAuroraTrack);
       window.removeEventListener('resize', onResize);
     });
@@ -1901,7 +2458,6 @@
 
     addBtn('随机手势', '', () => { triggerGesture(pickRandomGesture(), 3000); startSitSwingBout(2200); });
     addBtn('指挥家手势', '', () => { triggerConductorGesture(); });
-    addBtn('投喂小伙伴', '🍩', () => { feedNearestPrismMascot('donut'); });
     addBtn('镜像转身', '双击', () => {
       animateFlipTo(prefs.facing === 1 ? -1 : 1, true);
     });
@@ -1973,7 +2529,10 @@
     songPillEl = document.createElement('div');
     songPillEl.className = 'ag-gemcat-song-pill';
 
-    bodyEl.append(aura, shadow, imgEl, hitboxEl, fxEl, zzz, songPillEl);
+    toastEl = document.createElement('div');
+    toastEl.className = 'ag-gemcat-toast';
+
+    bodyEl.append(aura, shadow, imgEl, hitboxEl, fxEl, zzz, songPillEl, toastEl);
     actorEl.appendChild(bodyEl);
     rootEl.appendChild(actorEl);
     document.body.appendChild(rootEl);
@@ -1983,6 +2542,12 @@
     hookPrismDualRig();
     mounted = true;
     celMode = 'sit';
+    prevStreamingActive = isAgentStreaming();
+    const mountNow = performance.now();
+    sessionActiveStartAt = mountNow;
+    nextPrismAutoFeedAt = mountNow + 35000 + Math.random() * 35000;
+    lastPrismWhisperAt = mountNow + 12000;
+    nextSpeciesFxAt = mountNow + 55000 + Math.random() * 40000;
     markActivity();
 
     Promise.all([
@@ -2023,8 +2588,11 @@
 
     anchorTimer = setInterval(() => {
       if (!mounted || document.hidden) return;
+      if (!prismRigRef) hookPrismDualRig();
       syncPerch();
+      checkStreamEndCelebration();
       const now = performance.now();
+      checkHourlyChimeAndCare(now);
       // Detect Music Aurora starting even if event fired before mount
       if (!musicPlaying) {
         try {
@@ -2039,13 +2607,27 @@
         setHeadTilt(0);
         actorEl?.classList.add('is-dozing');
         transitionSitVariant(resolveSitVariant());
+        schedulePrismContagiousDoze();
       } else if (celMode === 'sit') {
         if (!dozing && !dragging && !airborne && !yielded && !prefs.hidden && !conductorAnim.active && now >= nextIdleGestureAt) {
           nextIdleGestureAt = now + 11000 + Math.random() * 11000;
-          triggerGesture(pickRandomGesture(), 2800 + Math.random() * 1600);
+          const nextG = pickRandomGesture();
+          triggerGesture(nextG, 2800 + Math.random() * 1600);
+          if (nextG === 'magic' && Math.random() < 0.45) {
+            maybePlayWithPrismBuddy();
+          }
+        }
+        if (!dozing && !dragging && !airborne && !yielded && !prefs.hidden && !conductorAnim.active && !isAgentStreaming() && now >= nextPrismAutoFeedAt) {
+          if (findPrismMascots().length > 0) {
+            feedNearestPrismMascot('auto');
+            nextPrismAutoFeedAt = now + 65000 + Math.random() * 65000;
+          } else {
+            nextPrismAutoFeedAt = now + 20000;
+          }
         }
         transitionSitVariant(resolveSitVariant());
         checkPrismProximityInteraction(false);
+        maybeTriggerSpeciesReaction(now);
         if (!dozing && !dragging && !airborne && !yielded && !prefs.hidden && !musicPlaying && !sitSwing.active && now >= nextSitSwingAt) {
           startSitSwingBout();
         }
@@ -2059,7 +2641,15 @@
     clearTimeout(stateTimer);
     clearTimeout(celTimer);
     clearTimeout(typingTimer);
+    clearTimeout(prismDozeTimer);
+    clearTimeout(prismDozeFollowTimer);
+    clearTimeout(prismWhisperTimer);
+    clearTimeout(prismPlayEndTimer);
+    clearTimeout(prismCelebrateTimer);
+    clearTimeout(toastTimer);
+    clearTimeout(speciesReplyTimer);
     clearInterval(petHeartTimer);
+    prevStreamingActive = false;
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = 0; }
     if (headRafId) { cancelAnimationFrame(headRafId); headRafId = 0; }
@@ -2070,13 +2660,14 @@
     conductorAnim.active = false;
     musicPlaying = false;
     stopSitSwing();
+    stopCollisionSlide();
     while (cleanups.length) {
       try { cleanups.pop()(); } catch {}
     }
     try { rootEl?.remove(); } catch {}
     try { menuEl?.remove(); } catch {}
     try { styleEl?.remove(); } catch {}
-    rootEl = actorEl = bodyEl = imgEl = hitboxEl = fxEl = songPillEl = menuEl = styleEl = null;
+    rootEl = actorEl = bodyEl = imgEl = hitboxEl = fxEl = songPillEl = toastEl = menuEl = styleEl = null;
     sprites.sit = sprites.magic = sprites.peace = sprites.paw = sprites.hair = sprites.conductor = sprites.sleep = sprites.lift = sprites.dangle = null;
     sitPartsMap.sit = sitPartsMap.magic = sitPartsMap.peace = sitPartsMap.paw = sitPartsMap.hair = sitPartsMap.conductor = sitPartsMap.sleep = null;
     dangleParts = null;
@@ -2092,6 +2683,9 @@
     poke: triggerPoke,
     gesture: triggerGesture,
     conduct: triggerConductorGesture,
+    feedBuddy: feedNearestPrismMascot,
+    chime: triggerHourlyChime,
+    toast: showToast,
     setHeight,
     setHidden,
     getState() {
